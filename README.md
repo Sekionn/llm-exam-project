@@ -3,13 +3,130 @@
 The API uses a local LLM (Ollama) to estimate the typical number of residents of apartment buildings.
 It has no database or request history. All generation goes through `POST /ai/ask`.
 
-Run with Java 21 or later using `./mvnw.cmd spring-boot:run` on Windows or `./mvnw spring-boot:run` elsewhere.
-Install the configured local models with `ollama pull qwen3:4b` and `ollama pull nomic-embed-text`.
-Provider settings are in `src/main/resources/application.properties`; overrides can be set in the project's `.env`:
-`AI_OLLAMA_BASE_URL`, `AI_OLLAMA_CHAT_MODEL`, `AI_OLLAMA_EMBEDDING_MODEL`, `AI_OLLAMA_TEMPERATURE`,
-`AI_RAG_ENABLED`, `AI_RAG_TOP_K`, and `SERVER_PORT` (default 8090).
+## Setup
+
+### Prerequisites
+
+- Java Development Kit (JDK) 21 or later
+- Docker and Docker Compose
+- Git (if cloning the repository)
+- Internet access for the initial Maven dependency and Ollama model downloads
+- Python 3 (optional, for the RAG comparison script)
+
+Maven does not need to be installed separately, as the project includes the Maven Wrapper.
+Ollama runs in a Docker container and does not need to be installed on the host machine.
+
+### 1. Installation
+
+Clone the repository
+
+### 2. Configuration
+
+Provider settings are in `src/main/resources/application.properties`. Docker Compose
+configuration is in `docker-compose.yml`. Environment overrides can be set in the project's
+`.env` file when passed through by Docker Compose:
+
+| Variable | Purpose |
+| --- | --- |
+| `AI_OLLAMA_BASE_URL` | Ollama server address; use the Compose-configured address for container-to-container communication. |
+| `AI_OLLAMA_CHAT_MODEL` | Generation model (`qwen3:4b`). |
+| `AI_OLLAMA_EMBEDDING_MODEL` | Embedding model (`nomic-embed-text`). |
+| `AI_OLLAMA_TEMPERATURE` | Model generation temperature. |
+| `AI_RAG_ENABLED` | Enables or disables RAG by default. |
+| `AI_RAG_TOP_K` | Number of relevant chunks retrieved. |
+| `SERVER_PORT` | Application port (default `8090`). |
+
+Use the existing project defaults unless you need to change them. If changing the server port,
+ensure the Docker Compose port mapping and the example request URLs match.
+
+### 3. Load RAG material
+
+Before building the JAR, ensure the following files exported by the EDA notebook are present
+in `src/main/resources/rag/`:
+
+- `apartment-rules.md`
+- `apartment-reference.md`
+- `apartment-profile.md`
+- `apartment-examples.md`
+- `baseline-parameters.properties`
+
+If the files are already included in the repository, no additional loading step is needed.
+Otherwise, copy the notebook exports into this directory. The application loads the resources
+and embeds the RAG chunks lazily when needed, caching the embeddings in memory. No separate
+vector database or manual indexing is required. If the material changes, rebuild the JAR and
+recreate the application container with `docker compose up -d --build`.
+
+### 4. Build the JAR
+
+On Windows:
+
+```powershell
+.\mvnw.cmd package
+```
+
+On Linux or macOS:
+
+```bash
+./mvnw package
+```
+
+If you encounter a `Permission denied` error on Linux, make the Maven Wrapper executable first:
+
+```bash
+chmod +x mvnw
+./mvnw package
+```
+
+### 5. Model setup and starting the application
+
+From the root directory of the project, run:
+
+```bash
+docker compose up -d
+```
+
+The first startup may take some time, as Ollama runs in a Docker container and needs to
+download the required models:
+
+- `qwen3:4b` — used for generation.
+- `nomic-embed-text` — used for embeddings and RAG.
+
+Wait until the models have finished downloading before sending requests to the API.
+You can follow the container logs using:
+
+```bash
+docker compose logs -f
+```
+
+To check the models, run `docker compose exec ollama ollama list` (replace `ollama` with
+the actual Compose service name if different). If automatic downloading fails, run:
+
+```bash
+docker compose exec ollama ollama pull qwen3:4b
+docker compose exec ollama ollama pull nomic-embed-text
+```
+
+### 6. Test the application
+
+Open Swagger UI at http://localhost:8090/swagger-ui/index.html, find `POST /ai/ask`,
+select **Try it out**, paste the example JSON from the Request section below, and execute it.
+
+
+A successful request should return HTTP 200 and one result with a non-null `capacity`,
+`error: null` and `ragUsed: true` when retrieval succeeds. Exact model estimates can vary.
+Repeat with `useRag` set to `false` to test generation without RAG; `ragUsed` should be false.
+An HTTP 200 alone does not guarantee successful generation, so check the result fields.
+The first RAG request may take longer because the knowledge base needs to be embedded.
+
+### 7. Stop the project
+
+```bash
+docker compose down
+```
 
 ## Request
+
+Example request:
 
 Send JSON to `POST http://localhost:8090/ai/ask`:
 
@@ -68,7 +185,7 @@ A provider failure or an answer that remains unreadable produces a per-building 
 other buildings are still processed. The batch response remains HTTP 200, including when all buildings fail.
 Provider connection details are not exposed. The baseline is not substituted for a failed AI answer.
 
-Swagger UI is available at `http://localhost:8090/swagger-ui/index.html`.
+Swagger UI is available at http://localhost:8090/swagger-ui/index.html.
 
 ## RAG resources and comparison
 
@@ -86,13 +203,6 @@ python tools/compare_rag.py rag_export/eval_set.csv --limit 40
 The script calls `/ai/ask` with `requestType: HOUSING_CAPACITY` for both settings.
 Fill `capacity_label` in the evaluation CSV by hand for a comparison against real labels;
 without labels, the script compares with the baseline rule only.
-
-## Docker
-
-Build the JAR with `./mvnw.cmd package`, then run
-`docker compose -f docker-compose-llm_project.yml --profile prod up --build`.
-The container defaults to `http://host.docker.internal:11434` for Ollama;
-set `AI_OLLAMA_BASE_URL` to use another address.
 
 ## Adding a request type
 
